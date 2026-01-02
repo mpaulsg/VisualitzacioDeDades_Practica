@@ -1,0 +1,280 @@
+---
+title: "PreporcessamentDades"
+author: "Mar Paüls i Gassió"
+date: "2025-12-27"
+output: html_document
+---
+
+## R Markdown
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+Instal·lació de les llibreries necessaries pel projecte.
+```{r libreries installation}
+if (!require(readxl)) install.packages("readxl")
+if (!require(tidyr)) install.packages("tidyr")
+if (!require(dplyr)) install.packages("dplyr")
+if (!require(readr)) install.packages("readr")
+if (!require(janitor)) install.packages("janitor")
+if (!require(lubridate)) install.packages("lubridate")
+if (!require(forcats)) install.packages("forcats")
+```
+
+Comencem important el dataset:
+```{r importar dataset}
+library(readxl)
+df_orig <- read_excel("UCS-Satellite-Database-Officialname 5-1-2023.xlsx")
+
+df_orig <- df_orig %>%
+  select(-starts_with("Source"))%>%
+  select(-starts_with("..."))
+
+cat("El nombre de files del conjunt de dades original és:", nrow(df_orig), "\n")
+colnames(df_orig)
+```
+```{r orbita mes poblada}
+library(dplyr)
+# Canviem el nom de les columnes implicades perque no tinguin espais
+df_clean <- df_orig %>%
+  clean_names()
+
+df_clean <- df_clean %>%
+  mutate(
+    origen = as.numeric(date_of_launch),
+    date_of_launch_date = as.Date(origen, origin = "1899-12-30"),
+    date_of_launch_ddmmyyyy = format(date_of_launch_date, "%d %m %Y")
+  )
+
+# Comprovem
+head(df_clean %>% select(origen, date_of_launch_date, date_of_launch_ddmmyyyy), 10)
+
+```
+
+## Quina és l'òrbita més poblada?
+```{r orbita mes poblada}
+library(dplyr)
+library(tidyr)
+library(readr)
+library(janitor)
+
+
+# Proporció global per classe d'òrbita
+by_class <- df_clean %>%
+  drop_na(class_of_orbit) %>%
+  count(class_of_orbit, name = "n") %>%
+  arrange(desc(n)) %>%
+  mutate(
+    total = sum(n),
+    pct = 100 * n / total,
+    label = class_of_orbit
+  )
+
+
+# Filtrem a LEO i calcular proporcions per type_of_orbit
+leo_props <- df_clean %>%
+  filter(class_of_orbit == "LEO") %>%
+  drop_na(type_of_orbit) %>%
+  count(type_of_orbit, name = "n") %>%
+  mutate(
+    total_leo = sum(n),
+    pct_within_leo = 100 * n / total_leo
+  ) %>%
+  arrange(desc(n))
+
+# Exportar a CSV
+write_csv(by_class, "visualitzacions/prop_by_class_of_orbit_infogram.csv")
+write_csv(leo_props, "visualitzacions/proporcions_type_of_orbit_LEO.csv")
+```
+
+```{r evolucio temporal tipus orbita}
+
+library(dplyr)
+library(lubridate)
+library(readr)
+library(ggplot2)
+library(tidyr)
+
+# Triem la granularitat
+granularitat <- "year"
+
+evo <- df_clean %>%
+  drop_na(date_of_launch_date, class_of_orbit) %>%
+  mutate(
+    # Periodifiquem segons granularitat triada:
+    period = floor_date(date_of_launch_date, unit = granularitat)
+  ) %>%
+  group_by(period, class_of_orbit) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(period) %>%
+  mutate(
+    total_period = sum(n),
+    pct = 100 * n / total_period
+  ) %>%
+  ungroup()
+write_csv(evo, "visualitzacions/evolucio_class_of_orbit_per_periode.csv")
+```
+Evulució temporal de la proporció de llançaments per cada tipus d'òrbita
+```{r evolucio temporal tipus orbita}
+
+library(dplyr)
+library(lubridate)
+library(readr)
+library(ggplot2)
+library(tidyr)
+
+# Triem la granularitat
+granularitat <- "year"
+
+evo <- df_clean %>%
+  drop_na(date_of_launch_date, class_of_orbit) %>%
+  mutate(
+    # Periodifiquem segons granularitat triada:
+    period = floor_date(date_of_launch_date, unit = granularitat)
+  ) %>%
+  group_by(period, class_of_orbit) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(period) %>%
+  mutate(
+    total_period = sum(n),
+    pct = 100 * n / total_period
+  ) %>%
+  ungroup()
+write_csv(evo, "visualitzacions/evolucio_class_of_orbit_per_periode.csv")
+```
+
+Relació entre el tipus d'òrbita i l'ús del satèl·lit
+```{r relacion entre tipus d'orbita i purpose}
+
+library(dplyr)
+library(lubridate)
+library(readr)
+library(ggplot2)
+library(tidyr)
+
+base <- df_clean %>%
+  drop_na(class_of_orbit, purpose) %>%
+  group_by(class_of_orbit, purpose) %>%
+  summarise(n = n(), .groups = "drop")
+
+# Percentatges dins de cada class_of_orbit (cada fila sumarà ~100)
+pct_by_type <- base %>%
+  group_by(class_of_orbit) %>%
+  mutate(
+    total_type = sum(n),
+    pct = 100 * n / total_type
+  ) %>%
+  ungroup()
+
+# Pas a format wide: columnes = purposes, files = type_of_orbit, valors = %
+wide_pct <- pct_by_type %>%
+  select(class_of_orbit, purpose, pct) %>%
+  pivot_wider(
+    names_from  = purpose,
+    values_from = pct,
+    values_fill = 0
+  ) %>%
+  arrange(class_of_orbit)
+
+
+# Assegurar que les columnes (excepte 'type_of_orbit') són numèriques
+wide_pct_num <- wide_pct %>%
+  mutate(across(-class_of_orbit, ~ suppressWarnings(as.numeric(.))))
+
+# Llindar (0–100). Canvia a 0.01 si treballes en 0–1
+llindar <- 1
+
+# Manté només les columnes on ALMENYS una fila té % >= llindar
+cols_to_keep <- c(
+  "class_of_orbit",
+  names(wide_pct_num)[-1][ colSums(wide_pct_num[-1] >= llindar, na.rm = TRUE) > 0 ]
+)
+
+wide_pct_filtrat <- wide_pct_num %>%
+  select(all_of(cols_to_keep))
+write_csv(wide_pct_filtrat, "visualitzacions/orbit_type_by_purpose_percentages_filtrat.csv")
+
+```
+
+Evolució temporal dels usos més freqüents
+```{r evolucio temporal usos}
+
+library(dplyr)
+library(tidyr)
+library(lubridate)
+library(readr)
+library(forcats)
+library(stringr)
+
+# Paràmetre de granularitat temporal
+granularitat <- "year"   # opcions: "month", "quarter", "year"
+
+# Llista dels purposes a considerar
+purposes_keep <- c(
+  "Communications",
+  "Earth Observation",
+  "Navigation/Global Positioning",
+  "Space Science",
+  "Technology Development"
+)
+
+
+# Filtrem i creem el periode
+base <- df_clean %>%
+  drop_na(date_of_launch_date, purpose) %>%
+  filter(purpose %in% purposes_keep) %>%
+  mutate(period = floor_date(date_of_launch_date, unit = granularitat))
+
+
+evo_counts <- base %>%
+  group_by(period, purpose) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  # assegurem que tots els purposes apareixen encara que no hi hagi llançaments (completa amb 0)
+  complete(period, purpose, fill = list(n = 0)) %>%
+  # ordenem el factor purpose segons el vector
+  mutate(purpose = factor(purpose, levels = purposes_keep))
+
+# Percentatges
+evo_pct <- evo_counts %>%
+  group_by(period) %>%
+  mutate(
+    total_period = sum(n),
+    pct = ifelse(total_period > 0, 100 * n / total_period, 0)
+  ) %>%
+  ungroup()
+write_csv(evo_pct,    "visualitzacions/evolucio_usos_percentatges.csv")
+```
+
+Distribució dels satèl·lits per països, evolucio temporal
+```{r distribució per país}
+library(dplyr)
+library(tidyr)
+library(lubridate)
+library(readr)
+library(forcats)
+
+#Any
+evo_pct_any <- evo_pct_simple %>%
+  mutate(year = year(period))
+
+# Ens quedem només amb percentatges > 1
+evo_pct_gt1 <- evo_pct_any %>%
+  filter(pct > 1)
+
+# Preparem una matriu amb columnes per anys i files per país
+matriu_pais_any_pct_gt1 <- evo_pct_gt1 %>%
+  select(country_of_operator_owner, year, pct) %>%
+  pivot_wider(
+    names_from = year,
+    values_from = pct,
+    values_fill = list(pct = NA_real_)
+  )
+
+# Ordenem països pel màxim percentatge observat (desc)
+matriu_pais_any_pct_gt1 <- matriu_pais_any_pct_gt1 %>%
+  mutate(max_pct = do.call(pmax, c(across(where(is.numeric)), na.rm = TRUE))) %>%
+  arrange(desc(max_pct)) %>%
+  select(-max_pct)
+
+# Exportem CSV
+write_csv(matriu_pais_any_pct_gt1, "visualitzacions/evolucio_per_pais_percent_gt1_wide.csv")
+```
